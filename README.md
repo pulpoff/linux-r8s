@@ -16,6 +16,7 @@ Releases
 
 * `vibeos-0.1.4.3`: the kernel, modules and sensor-hub module shipped in VibeOS 0.1.4.3.
 * `vibeos-0.1.5`: the same kernel, modules and sensor-hub module, as shipped in VibeOS 0.1.5.
+* `vibeos-0.1.6`: the same kernel, modules and sensor-hub module, as shipped in VibeOS 0.1.6.
 
 What works
 ==========
@@ -45,6 +46,7 @@ What works
 | Sound | ABOX without its firmware: PCM to the earpiece and loudspeaker amps (two CS35L40 on one TDM bus), as PipeWire's speakers |
 | Microphones | both PDM microphones through the VTS serial LIF into ABOX, as PipeWire's internal microphone ("Mic Select": main, top or both) |
 | Vibrator | the MAX77705's haptic motor on a PWM timer (force feedback, feedbackd), with a minimum strength and pulse length from the DT so short, light feedback is still felt |
+| GNSS | the BCM4775's GNSS engine, as /dev/bcm4775-gnss. In VibeOS the vendor gpsd runs in a box with no network access, GeoClue uses the GNSS source only (no Wi-Fi, cell or IP lookups; SUPL off), and the only assistance data is the LTO file, downloaded over HTTPS. Time to first fix at a window: 1.5-7.4 s hot, 72 s warm, 167 s cold. It keeps working across suspend: switched off before the phone sleeps and back after the wake (tested with a 2 h 18 min suspend: the first location 20 s after the power-key wake), and a gpsd restart does not drop connected apps |
 | Sensors | the BCM4775 B1 sensor hub on USI14's SPI, through the same driver as the Galaxy S10e's B0: its RAM patch (Samsung's, not in this repository) loads at probe, then the accelerometer, light sensor and compass are IIO devices (iio-sensor-proxy turns the screen). The S20 FE's hub has no proximity sensor |
 | Torch | the RT8547 camera flash in torch mode, up to 225 mA |
 
