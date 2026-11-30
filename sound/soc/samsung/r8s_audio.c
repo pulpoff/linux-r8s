@@ -8,6 +8,10 @@
 // 1, as stock's left/right amps), and the amps run their PLLs from BCLK.
 // The PDM microphones reach ABOX through the VTS serial LIF, which clocks
 // that DSP_A bus itself (stock: "bitclock-master", "bitclock-inversion").
+//
+// A call's both sides, for a sound server that records it, come from ABOX
+// alone ("Call Record", exynos990-abox.c): hw:0,2, after the speaker's and
+// the microphones' PCMs.
 
 #include <linux/interrupt.h>
 #include <linux/module.h>
@@ -59,6 +63,11 @@ SND_SOC_DAILINK_DEFS(mic,
 	DAILINK_COMP_ARRAY(COMP_CODEC(NULL, "vts-slif")),
 	DAILINK_COMP_ARRAY(COMP_EMPTY()));
 
+SND_SOC_DAILINK_DEFS(call_rec,
+	DAILINK_COMP_ARRAY(COMP_CPU("abox-call-rec")),
+	DAILINK_COMP_ARRAY(COMP_DUMMY()),
+	DAILINK_COMP_ARRAY(COMP_EMPTY()));
+
 static struct snd_soc_dai_link r8s_dai_links[] = {
 	{
 		.name = "Speaker",
@@ -78,6 +87,12 @@ static struct snd_soc_dai_link r8s_dai_links[] = {
 		.capture_only = 1,
 		SND_SOC_DAILINK_REG(mic),
 	},
+	{
+		.name = "Call Record",
+		.stream_name = "Call Record",
+		.capture_only = 1,
+		SND_SOC_DAILINK_REG(call_rec),
+	},
 };
 
 static struct snd_soc_card r8s_card = {
@@ -92,6 +107,7 @@ static int r8s_audio_probe(struct platform_device *pdev)
 	struct device *dev = &pdev->dev;
 	struct snd_soc_dai_link *spk = &r8s_dai_links[0];
 	struct snd_soc_dai_link *mic = &r8s_dai_links[1];
+	struct snd_soc_dai_link *rec = &r8s_dai_links[2];
 	struct device_node *cpu;
 
 	cpu = of_parse_phandle(dev->of_node, "samsung,audio-cpu", 0);
@@ -114,6 +130,8 @@ static int r8s_audio_probe(struct platform_device *pdev)
 	mic->codecs->of_node = of_parse_phandle(dev->of_node, "samsung,mic-codec", 0);
 	if (!mic->codecs->of_node)
 		return dev_err_probe(dev, -EINVAL, "missing samsung,mic-codec\n");
+	rec->cpus->of_node = cpu;
+	rec->platforms->of_node = cpu;
 
 	r8s_card.dev = dev;
 	return devm_snd_soc_register_card(dev, &r8s_card);
