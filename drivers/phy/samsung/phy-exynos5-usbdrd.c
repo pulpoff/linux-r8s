@@ -531,6 +531,7 @@ struct exynos5_usbdrd_phy {
 
 	struct typec_switch_dev *sw;
 	enum typec_orientation orientation;
+	enum phy_mode mode;
 };
 
 static inline
@@ -1516,6 +1517,40 @@ exynos5_usbdrd_usb_v3p1_pipe_override(struct exynos5_usbdrd_phy *phy_drd)
 	writel(reg, regs_base + EXYNOS850_DRD_SECPMACTL);
 }
 
+/*
+ * Without a VBUS pad (and without an orientation switch, which drives it
+ * itself) the PHY is told that VBUS is valid, which also turns the D+ pull-up
+ * on: right for a device. A host needs the opposite, no pull-up and the 15k
+ * pull-downs on D+ and D-, as the downstream kernel's
+ * phy_exynos_usb_v3p1_config_host_mode() does on a role change.
+ */
+static void exynos850_usbdrd_utmi_set_role(struct exynos5_usbdrd_phy *phy_drd)
+{
+	void __iomem *regs_base = phy_drd->reg_phy;
+	bool host = phy_drd->mode == PHY_MODE_USB_HOST;
+	u32 reg;
+
+	if (phy_drd->sw)
+		return;
+
+	reg = readl(regs_base + EXYNOS850_DRD_UTMI);
+	if (host) {
+		reg &= ~(UTMI_FORCE_BVALID | UTMI_FORCE_VBUSVALID);
+		reg |= UTMI_DP_PULLDOWN | UTMI_DM_PULLDOWN;
+	} else {
+		reg &= ~(UTMI_DP_PULLDOWN | UTMI_DM_PULLDOWN);
+		reg |= UTMI_FORCE_BVALID | UTMI_FORCE_VBUSVALID;
+	}
+	writel(reg, regs_base + EXYNOS850_DRD_UTMI);
+
+	reg = readl(regs_base + EXYNOS850_DRD_HSP);
+	if (host)
+		reg &= ~(HSP_VBUSVLDEXT | HSP_VBUSVLDEXTSEL);
+	else
+		reg |= HSP_VBUSVLDEXT | HSP_VBUSVLDEXTSEL;
+	writel(reg, regs_base + EXYNOS850_DRD_HSP);
+}
+
 static void exynos850_usbdrd_utmi_init(struct exynos5_usbdrd_phy *phy_drd)
 {
 	void __iomem *regs_base = phy_drd->reg_phy;
@@ -1560,15 +1595,7 @@ static void exynos850_usbdrd_utmi_init(struct exynos5_usbdrd_phy *phy_drd)
 	reg |= FIELD_PREP(LINKCTRL_BUS_FILTER_BYPASS, 0xf);
 	writel(reg, regs_base + EXYNOS850_DRD_LINKCTRL);
 
-	if (!phy_drd->sw) {
-		reg = readl(regs_base + EXYNOS850_DRD_UTMI);
-		reg |= UTMI_FORCE_BVALID | UTMI_FORCE_VBUSVALID;
-		writel(reg, regs_base + EXYNOS850_DRD_UTMI);
-
-		reg = readl(regs_base + EXYNOS850_DRD_HSP);
-		reg |= HSP_VBUSVLDEXT | HSP_VBUSVLDEXTSEL;
-		writel(reg, regs_base + EXYNOS850_DRD_HSP);
-	}
+	exynos850_usbdrd_utmi_set_role(phy_drd);
 
 	reg = readl(regs_base + EXYNOS850_DRD_SSPPLLCTL);
 	reg &= ~SSPPLLCTL_FSEL;
@@ -1681,11 +1708,37 @@ static int exynos850_usbdrd_phy_exit(struct phy *phy)
 	return 0;
 }
 
+/* dwc3 says host or device on every role change; the UTMI+ side follows */
+static int exynos850_usbdrd_phy_set_mode(struct phy *phy, enum phy_mode mode,
+					 int submode)
+{
+	struct phy_usb_instance *inst = phy_get_drvdata(phy);
+	struct exynos5_usbdrd_phy *phy_drd = to_usbdrd_phy(inst);
+	int ret;
+
+	if (inst->phy_cfg->id != EXYNOS5_DRDPHY_UTMI || phy_drd->mode == mode)
+		return 0;
+
+	ret = clk_bulk_prepare_enable(phy_drd->drv_data->n_clks, phy_drd->clks);
+	if (ret)
+		return ret;
+
+	scoped_guard(mutex, &phy_drd->phy_mutex) {
+		phy_drd->mode = mode;
+		exynos850_usbdrd_utmi_set_role(phy_drd);
+	}
+
+	clk_bulk_disable_unprepare(phy_drd->drv_data->n_clks, phy_drd->clks);
+
+	return 0;
+}
+
 static const struct phy_ops exynos850_usbdrd_phy_ops = {
 	.init		= exynos850_usbdrd_phy_init,
 	.exit		= exynos850_usbdrd_phy_exit,
 	.power_on	= exynos5_usbdrd_phy_power_on,
 	.power_off	= exynos5_usbdrd_phy_power_off,
+	.set_mode	= exynos850_usbdrd_phy_set_mode,
 	.owner		= THIS_MODULE,
 };
 

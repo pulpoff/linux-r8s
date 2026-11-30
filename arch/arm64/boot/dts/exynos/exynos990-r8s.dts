@@ -481,6 +481,20 @@
 			op-sink-microwatt = <15000000>;
 			sink-pdos = <PDO_FIXED(5000, 3000, PDO_FIXED_USB_COMM)
 				     PDO_FIXED(9000, 1670, 0)>;
+
+			ports {
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				/* USB 2.0: the data role goes to the controller */
+				port@0 {
+					reg = <0>;
+
+					usbc_con_hs: endpoint {
+						remote-endpoint = <&usbdrd_dwc3_hs>;
+					};
+				};
+			};
 		};
 	};
 
@@ -1003,10 +1017,22 @@
 	vcc-supply = <&ufs_vcc_reg>;
 };
 
+/*
+ * Host or device as usbc@25's PD firmware settles the data role: a host
+ * behind a hub or dock that made us the DFP (or a device we source), a
+ * device on a PC or charger, and until usbc@25 says otherwise.
+ */
 &usbdrd_dwc3 {
-	/* no role switch or extcon yet: a device, always */
-	dr_mode = "peripheral";
+	dr_mode = "otg";
+	usb-role-switch;
+	role-switch-default-mode = "peripheral";
 	maximum-speed = "high-speed";
+
+	port {
+		usbdrd_dwc3_hs: endpoint {
+			remote-endpoint = <&usbc_con_hs>;
+		};
+	};
 };
 
 &usbdrd_phy {
