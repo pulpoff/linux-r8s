@@ -940,12 +940,24 @@
 			#size-cells = <1>;
 			status = "disabled";
 
+			/*
+			 * The core's ref_clk is 20 MHz, half of what HSI0's
+			 * USB31DRD_REF_CLK_40 gate reports (measured: with
+			 * the 24 MHz reset values in GUCTL/GFLADJ the xHCI
+			 * microframe counter ran 6667/s instead of 8000/s,
+			 * and every device behind a hub failed with -EPROTO).
+			 * SOF/ITP from ref_clk as the stock kernel sets it on
+			 * EVT1: REFCLKPER 50 ns, 240MHZ_DECR 12, LPM_SEL.
+			 */
 			usbdrd_dwc3: usb@0 {
 				compatible = "snps,dwc3";
 				reg = <0x0 0x10000>;
 				interrupts = <GIC_SPI 310 IRQ_TYPE_LEVEL_HIGH>;
 				phys = <&usbdrd_phy 0>;
 				phy-names = "usb2-phy";
+				snps,ref-clock-period-ns = <50>;
+				snps,gfladj-refclk-lpm-sel-quirk;
+				snps,quirk-frame-length-adjustment = <0x20>;
 			};
 		};
 
