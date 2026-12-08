@@ -1012,3 +1012,82 @@
 &usbdrd_phy {
 	status = "okay";
 };
+
+/*
+ * Thermal: every CPU ladder (big, mid, little) starts 10 C lower than in exynos990.dtsi, at 65 C (65/70/75/80/85,
+ * the same cooling-state band per rung), and the GPU's at 70 C (70/78/85); critical stays at 110 C. The labels keep
+ * the SoC file's temperatures. Measured on this phone with a 90 s busy load on cpu4-7 from 45 C: with the SoC's
+ * ladders the big zone reached 83 C within 5 s and 88-89 C by the end, the big cores at 1.86 GHz on average; with
+ * these it stays at 74-79 C, the big cores at 1.64 GHz. The GPU ladder follows by analogy (not load-tested).
+ */
+&cpu_big_75 {
+	temperature = <65000>;
+};
+
+&cpu_big_80 {
+	temperature = <70000>;
+};
+
+&cpu_big_85 {
+	temperature = <75000>;
+};
+
+&cpu_big_90 {
+	temperature = <80000>;
+};
+
+&cpu_big_95 {
+	temperature = <85000>;
+};
+
+&cpu_mid_75 {
+	temperature = <65000>;
+};
+
+&cpu_mid_80 {
+	temperature = <70000>;
+};
+
+&cpu_mid_85 {
+	temperature = <75000>;
+};
+
+&cpu_mid_90 {
+	temperature = <80000>;
+};
+
+&cpu_mid_95 {
+	temperature = <85000>;
+};
+
+&cpu_little_75 {
+	temperature = <65000>;
+};
+
+&cpu_little_80 {
+	temperature = <70000>;
+};
+
+&cpu_little_85 {
+	temperature = <75000>;
+};
+
+&cpu_little_90 {
+	temperature = <80000>;
+};
+
+&cpu_little_95 {
+	temperature = <85000>;
+};
+
+&gpu_80 {
+	temperature = <70000>;
+};
+
+&gpu_88 {
+	temperature = <78000>;
+};
+
+&gpu_95 {
+	temperature = <85000>;
+};
