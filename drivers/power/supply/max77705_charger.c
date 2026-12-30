@@ -43,6 +43,7 @@ static const struct regmap_config max77705_chg_regmap_config = {
 };
 
 static enum power_supply_property max77705_charger_props[] = {
+	POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR,
 	POWER_SUPPLY_PROP_ONLINE,
 	POWER_SUPPLY_PROP_PRESENT,
 	POWER_SUPPLY_PROP_STATUS,
@@ -142,6 +143,7 @@ static void max77705_charger_disable(void *data)
 	struct max77705_charger_data *chg = data;
 	int rv;
 
+	regmap_field_update_bits(chg->rfield[MAX77705_MODE], MAX77705_CHG_MASK, 0);
 	rv = regmap_field_write(chg->rfield[MAX77705_CHG_EN], MAX77705_CHG_DISABLE);
 	if (rv)
 		dev_err(chg->dev, "unable to disable the charger: %d\n", rv);
@@ -155,6 +157,29 @@ static void max77705_charger_stop(void *data)
 	WRITE_ONCE(chg->unbinding, true);
 	cancel_delayed_work_sync(&chg->temp_work);
 	max77705_charger_disable(chg);
+}
+
+/*
+ * Charging on or off: MODE bit 0, the charger alone. The buck (bit 2) goes on
+ * running the system from the input, and the boost's bits are left alone.
+ * CHG_EN does not stop it: a Galaxy S10e's battery at 4.33 V took 128 mA with
+ * it clear (147 mA with it set), and none with MODE bit 0 clear.
+ * One reason to stop is enough: a hot battery, or userspace (charge_behaviour).
+ */
+static int max77705_update_charging(struct max77705_charger_data *chg)
+{
+	bool on;
+	int rv;
+
+	mutex_lock(&chg->chg_lock);
+	on = !chg->bat_hot && !chg->inhibited;
+	rv = regmap_field_update_bits(chg->rfield[MAX77705_MODE], MAX77705_CHG_MASK,
+				      on ? MAX77705_CHG_MASK : 0);
+	mutex_unlock(&chg->chg_lock);
+	if (rv)
+		dev_err(chg->dev, "unable to %s charging: %d\n", on ? "allow" : "stop", rv);
+
+	return rv;
 }
 
 static int max77705_get_online(struct regmap *regmap, int *val)
@@ -207,10 +232,10 @@ static int max77705_check_battery(struct max77705_charger_data *chg, int *val)
 static int max77705_get_charge_type(struct max77705_charger_data *chg, int *val)
 {
 	struct regmap *regmap = chg->regmap;
-	unsigned int reg_data, chg_en;
+	unsigned int reg_data, mode;
 
-	regmap_field_read(chg->rfield[MAX77705_CHG_EN], &chg_en);
-	if (!chg_en) {
+	regmap_field_read(chg->rfield[MAX77705_MODE], &mode);
+	if (!(mode & MAX77705_CHG_MASK)) {
 		*val = POWER_SUPPLY_CHARGE_TYPE_NONE;
 		return 0;
 	}
@@ -235,11 +260,11 @@ static int max77705_get_charge_type(struct max77705_charger_data *chg, int *val)
 static int max77705_get_status(struct max77705_charger_data *chg, int *val)
 {
 	struct regmap *regmap = chg->regmap;
-	unsigned int reg_data, chg_en;
+	unsigned int reg_data, mode;
 
-	regmap_field_read(chg->rfield[MAX77705_CHG_EN], &chg_en);
-	if (!chg_en) {
-		/* stopped (a hot battery): "not charging" only with an input */
+	regmap_field_read(chg->rfield[MAX77705_MODE], &mode);
+	if (!(mode & MAX77705_CHG_MASK)) {
+		/* stopped: "not charging" only with an input */
 		regmap_read(regmap, MAX77705_CHG_REG_INT_OK, &reg_data);
 		*val = reg_data & (MAX77705_CHGIN_OK | MAX77705_WCIN_OK) ?
 		       POWER_SUPPLY_STATUS_NOT_CHARGING : POWER_SUPPLY_STATUS_DISCHARGING;
@@ -430,6 +455,39 @@ static int max77705_get_float_voltage(struct max77705_charger_data *chg,
 	return 0;
 }
 
+/* "auto" too when the chip has reset itself and charges: it is to be stopped again */
+static int max77705_get_charge_behaviour(struct max77705_charger_data *chg, int *val)
+{
+	unsigned int mode;
+	int ret;
+
+	ret = regmap_field_read(chg->rfield[MAX77705_MODE], &mode);
+	if (ret)
+		return ret;
+
+	*val = READ_ONCE(chg->inhibited) && !(mode & MAX77705_CHG_MASK) ?
+	       POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE :
+	       POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO;
+
+	return 0;
+}
+
+static int max77705_set_charge_behaviour(struct max77705_charger_data *chg, int val)
+{
+	int ret;
+
+	if (val != POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO &&
+	    val != POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE)
+		return -EINVAL;
+
+	WRITE_ONCE(chg->inhibited, val == POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE);
+	ret = max77705_update_charging(chg);
+	if (!ret)
+		power_supply_changed(chg->psy_chg);
+
+	return ret;
+}
+
 static int max77705_chg_get_property(struct power_supply *psy,
 					enum power_supply_property psp,
 					union power_supply_propval *val)
@@ -457,6 +515,8 @@ static int max77705_chg_get_property(struct power_supply *psy,
 	case POWER_SUPPLY_PROP_VOLTAGE_MAX_DESIGN:
 		val->intval = chg->bat_info->voltage_max_design_uv;
 		break;
+	case POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR:
+		return max77705_get_charge_behaviour(chg, &val->intval);
 	case POWER_SUPPLY_PROP_MODEL_NAME:
 		val->strval = max77705_charger_model;
 		break;
@@ -491,6 +551,9 @@ static int max77705_set_property(struct power_supply *psy,
 					   MAX77705_CURRENT_CHGIN_STEP,
 					   val->intval);
 		break;
+	case POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR:
+		err = max77705_set_charge_behaviour(chg, val->intval);
+		break;
 	default:
 		err = -EINVAL;
 	}
@@ -504,6 +567,7 @@ static int max77705_property_is_writeable(struct power_supply *psy,
 	switch (psp) {
 	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT:
 	case POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT:
+	case POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR:
 		return true;
 	default:
 		return false;
@@ -558,6 +622,8 @@ static const struct power_supply_desc max77705_wcin_psy_desc = {
 static const struct power_supply_desc max77705_charger_psy_desc = {
 	.name = "max77705-charger",
 	.type = POWER_SUPPLY_TYPE_USB,
+	.charge_behaviours = BIT(POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO) |
+			     BIT(POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE),
 	.properties = max77705_charger_props,
 	.property_is_writeable = max77705_property_is_writeable,
 	.num_properties = ARRAY_SIZE(max77705_charger_props),
@@ -589,8 +655,8 @@ static int max77705_battery_mc(int *mc)
 /*
  * Stock stops charging from every input once the battery thermistor reads
  * 50.0 C and starts again at 48.0 C (battery,temp_high_threshold_normal and
- * battery,temp_high_recovery_normal). Charging stops through CHG_EN only:
- * the input keeps running the phone. Looked at every 10 s while an input is
+ * battery,temp_high_recovery_normal). Charging stops through MODE's
+ * charger bit: the input keeps running the phone. Looked at every 10 s while an input is
  * online; the input interrupts start it again. A board without the zone
  * gets no stop, and one warning.
  */
@@ -619,13 +685,13 @@ static void max77705_temp_work(struct work_struct *work)
 				 MAX77705_BAT_ZONE);
 	} else if (!chg->bat_hot && mc >= stop_mc) {
 		chg->bat_hot = true;
-		max77705_charger_disable(chg);
+		max77705_update_charging(chg);
 		dev_warn(chg->dev, "battery at %d.%d degC: charging stopped until %d.%d degC\n",
 			 mc / 1000, mc % 1000 / 100, resume_mc / 1000, resume_mc % 1000 / 100);
 		power_supply_changed(chg->psy_chg);
 	} else if (chg->bat_hot && mc <= resume_mc) {
 		chg->bat_hot = false;
-		max77705_charger_enable(chg);
+		max77705_update_charging(chg);
 		dev_info(chg->dev, "battery back at %d.%d degC: charging again\n",
 			 mc / 1000, mc % 1000 / 100);
 		power_supply_changed(chg->psy_chg);
@@ -908,6 +974,10 @@ static int max77705_charger_probe(struct i2c_client *i2c)
 
 	pscfg.fwnode = dev_fwnode(dev);
 	pscfg.drv_data = chg;
+
+	ret = devm_mutex_init(dev, &chg->chg_lock);
+	if (ret)
+		return ret;
 
 	chg->psy_chg = devm_power_supply_register(dev, &max77705_charger_psy_desc, &pscfg);
 	if (IS_ERR(chg->psy_chg))

@@ -223,6 +223,8 @@ struct max77705_charger_data {
 	int			zone_misses;	/* looks without the battery zone */
 	bool			unbinding;	/* no more temperature checks */
 	struct power_supply	*psy_chg;
+	struct mutex		chg_lock;	/* what stops charging, and MODE's charger bit */
+	bool			inhibited;	/* by userspace: charge_behaviour */
 };
 
 #endif /* __MAX77705_CHARGER_H */
